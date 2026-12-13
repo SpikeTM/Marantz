@@ -1,5 +1,6 @@
-using System.Net.Http;
 using System.Net;
+using System.Net.Http;
+using System.Net.Security;
 using System.Text.RegularExpressions;
 using MarantzDesktopControl.Models;
 
@@ -15,6 +16,11 @@ public sealed class MarantzReceiverClient : IDisposable
     private static readonly Regex NetCommandRegex = new("<L\\dCol\\d_CMD><value>(?<cmd>[^<]+)</value></L\\dCol\\d_CMD>", RegexOptions.Singleline | RegexOptions.Compiled);
 
     private readonly HttpClient _httpClient;
+    private readonly List<Uri> _candidateBaseUris;
+    private readonly SemaphoreSlim _resolveLock = new(1, 1);
+    private Uri? _resolvedBaseUri;
+
+    public Uri? ResolvedBaseUri => _resolvedBaseUri;
 
     public MarantzReceiverClient(string receiverIp)
     {
@@ -23,15 +29,203 @@ public sealed class MarantzReceiverClient : IDisposable
             throw new ArgumentException("Receiver IP is required.", nameof(receiverIp));
         }
 
-        string baseAddress = receiverIp.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-            ? receiverIp.TrimEnd('/') + "/"
-            : $"http://{receiverIp.TrimEnd('/')}/";
+        _candidateBaseUris = BuildCandidateBaseUris(receiverIp.Trim());
 
-        _httpClient = new HttpClient
+        var handler = new SocketsHttpHandler
         {
-            BaseAddress = new Uri(baseAddress),
+            AllowAutoRedirect = true,
+            ConnectTimeout = TimeSpan.FromSeconds(4),
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                // Newer Marantz/Denon receivers (2016+ HEOS models such as NR1510)
+                // redirect port 80 to https://<ip>:10443 with an embedded self-signed certificate.
+                RemoteCertificateValidationCallback = static (_, _, _, _) => true
+            }
+        };
+
+        _httpClient = new HttpClient(handler)
+        {
             Timeout = TimeSpan.FromSeconds(6)
         };
+    }
+
+    private static List<Uri> BuildCandidateBaseUris(string input)
+    {
+        var uris = new List<Uri>();
+
+        static void AddUnique(List<Uri> list, string raw)
+        {
+            if (Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri)
+                && !list.Any(u => Uri.Compare(u, uri, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0))
+            {
+                list.Add(uri);
+            }
+        }
+
+        string host;
+        if (input.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || input.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            string normalized = input.TrimEnd('/') + "/";
+            AddUnique(uris, normalized);
+            host = Uri.TryCreate(normalized, UriKind.Absolute, out Uri? parsed) ? parsed.Host : input;
+        }
+        else if (Uri.TryCreate($"http://{input.TrimEnd('/')}/", UriKind.Absolute, out Uri? parsedHostPort)
+                 && !parsedHostPort.IsDefaultPort)
+        {
+            string scheme = parsedHostPort.Port is 443 or 10443 ? "https" : "http";
+            AddUnique(uris, $"{scheme}://{parsedHostPort.Host}:{parsedHostPort.Port}/");
+            host = parsedHostPort.Host;
+        }
+        else
+        {
+            host = input.TrimEnd('/');
+        }
+
+        // Standard Marantz/Denon receiver endpoints:
+        // - Port 8080 (HTTP): 2016+ HEOS-era receivers (NR1510, NR1710, SR5012+, Cinema series)
+        // - Port 80   (HTTP): Pre-2016 receivers (SR5010, etc.) or redirect to HTTPS:10443
+        // - Port 10443 (HTTPS): Modern HEOS-era receivers with self-signed TLS
+        AddUnique(uris, $"http://{host}:8080/");
+        AddUnique(uris, $"http://{host}/");
+        AddUnique(uris, $"https://{host}:10443/");
+
+        return uris;
+    }
+
+    private async Task<Uri> ResolveBaseUriAsync(CancellationToken cancellationToken)
+    {
+        if (_resolvedBaseUri is not null)
+        {
+            return _resolvedBaseUri;
+        }
+
+        await _resolveLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_resolvedBaseUri is not null)
+            {
+                return _resolvedBaseUri;
+            }
+
+            if (_candidateBaseUris.Count == 1)
+            {
+                _resolvedBaseUri = _candidateBaseUris[0];
+                return _resolvedBaseUri;
+            }
+
+            // Probe all candidate endpoints in parallel and latch onto the first one
+            // that returns valid Marantz/Denon receiver XML.
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var probeTasks = _candidateBaseUris
+                .Select(uri => TryProbeEndpointAsync(uri, probeCts.Token))
+                .ToList();
+
+            Exception? lastError = null;
+            while (probeTasks.Count > 0)
+            {
+                Task<(Uri? BaseUri, Exception? Error)> completed = await Task.WhenAny(probeTasks);
+                probeTasks.Remove(completed);
+
+                (Uri? baseUri, Exception? error) = await completed;
+                if (baseUri is not null)
+                {
+                    _resolvedBaseUri = baseUri;
+                    probeCts.Cancel();
+                    return baseUri;
+                }
+
+                if (error is not null)
+                {
+                    lastError = error;
+                }
+            }
+
+            if (lastError is not null)
+            {
+                throw lastError;
+            }
+
+            return _candidateBaseUris[0];
+        }
+        finally
+        {
+            _resolveLock.Release();
+        }
+    }
+
+    private async Task<(Uri? BaseUri, Exception? Error)> TryProbeEndpointAsync(Uri baseUri, CancellationToken cancellationToken)
+    {
+        string[] probePaths =
+        [
+            "goform/formMainZone_MainZoneXml.xml",
+            "goform/formMainZone_MainZoneXmlStatusLite.xml"
+        ];
+
+        Exception? lastError = null;
+        foreach (string path in probePaths)
+        {
+            try
+            {
+                using HttpResponseMessage response = await _httpClient.GetAsync(new Uri(baseUri, path), cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    lastError = new HttpRequestException(
+                        $"Response status code does not indicate success: {(int)response.StatusCode} ({response.ReasonPhrase}).",
+                        null,
+                        response.StatusCode);
+                    continue;
+                }
+
+                string body = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (LooksLikeReceiverXml(body))
+                {
+                    // If port 80 redirected to https://<ip>:10443/..., latch onto the final scheme+authority.
+                    Uri finalUri = response.RequestMessage?.RequestUri is Uri reqUri
+                        ? new Uri(reqUri.GetLeftPart(UriPartial.Authority) + "/")
+                        : baseUri;
+                    return (finalUri, null);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return (null, null);
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                break; // Connection/SSL error on this baseUri — no need to try second path on same port.
+            }
+        }
+
+        return (null, lastError);
+    }
+
+    private static bool LooksLikeReceiverXml(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return false;
+        }
+
+        return body.Contains("<item>", StringComparison.OrdinalIgnoreCase)
+            && (body.Contains("MasterVolume", StringComparison.OrdinalIgnoreCase)
+                || body.Contains("ZonePower", StringComparison.OrdinalIgnoreCase)
+                || body.Contains("InputFuncSelect", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task<string> GetStringFromReceiverAsync(string relativePath, CancellationToken cancellationToken)
+    {
+        Uri baseUri = await ResolveBaseUriAsync(cancellationToken);
+        return await _httpClient.GetStringAsync(new Uri(baseUri, relativePath), cancellationToken);
+    }
+
+    private async Task PostToReceiverAsync(string relativePath, Dictionary<string, string> payload, CancellationToken cancellationToken)
+    {
+        Uri baseUri = await ResolveBaseUriAsync(cancellationToken);
+        using var content = new FormUrlEncodedContent(payload);
+        using HttpResponseMessage response = await _httpClient.PostAsync(new Uri(baseUri, relativePath), content, cancellationToken);
+        response.EnsureSuccessStatusCode();
     }
 
     public async Task<MainZoneStatus> GetMainZoneStatusAsync(CancellationToken cancellationToken = default)
@@ -39,12 +233,21 @@ public sealed class MarantzReceiverClient : IDisposable
 
     public async Task<MainZoneStatus> GetZoneStatusAsync(string zoneName, CancellationToken cancellationToken = default)
     {
-        string xml = await _httpClient.GetStringAsync($"goform/formMainZone_MainZoneXml.xml?ZoneName={Uri.EscapeDataString(zoneName)}", cancellationToken);
+        string xml;
+        try
+        {
+            xml = await GetStringFromReceiverAsync($"goform/formMainZone_MainZoneXml.xml?ZoneName={Uri.EscapeDataString(zoneName)}", cancellationToken);
+        }
+        catch (HttpRequestException) when (string.Equals(zoneName, "MAIN ZONE", StringComparison.OrdinalIgnoreCase))
+        {
+            xml = await GetStringFromReceiverAsync("goform/formMainZone_MainZoneXmlStatusLite.xml", cancellationToken);
+        }
+
         Dictionary<string, string> map = ParseValueMap(xml);
 
         return new MainZoneStatus
         {
-            ZoneName = GetValue(map, "RenameZone", "MAIN ZONE"),
+            ZoneName = GetValue(map, "RenameZone", zoneName),
             ZonePower = GetValue(map, "ZonePower", "UNKNOWN"),
             InputSource = GetValue(map, "InputFuncSelect", "UNKNOWN"),
             Volume = GetValue(map, "MasterVolume", "--"),
@@ -54,7 +257,7 @@ public sealed class MarantzReceiverClient : IDisposable
 
     public async Task<NetAudioStatus> GetNetAudioStatusAsync(CancellationToken cancellationToken = default)
     {
-        string xml = await _httpClient.GetStringAsync("goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
+        string xml = await GetStringFromReceiverAsync("goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
         string nowPlaying = ExtractNowPlaying(xml);
 
         return new NetAudioStatus
@@ -70,22 +273,18 @@ public sealed class MarantzReceiverClient : IDisposable
     {
         Dictionary<string, string> payload = BuildCommandPayload(command);
         payload["ZoneName"] = zoneName;
-        using var content = new FormUrlEncodedContent(payload);
-        using HttpResponseMessage response = await _httpClient.PostAsync("MainZone/index.put.asp", content, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await PostToReceiverAsync("MainZone/index.put.asp", payload, cancellationToken);
     }
 
     public async Task SendMainZoneCommandsAsync(IEnumerable<string> commands, CancellationToken cancellationToken = default)
     {
         Dictionary<string, string> payload = BuildCommandPayload(commands.ToArray());
-        using var content = new FormUrlEncodedContent(payload);
-        using HttpResponseMessage response = await _httpClient.PostAsync("MainZone/index.put.asp", content, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await PostToReceiverAsync("MainZone/index.put.asp", payload, cancellationToken);
     }
 
     public async Task<IReadOnlyList<CommandOption>> GetDiscoveredSourcesAsync(string zoneName, CancellationToken cancellationToken = default)
     {
-        string xml = await _httpClient.GetStringAsync($"goform/formMainZone_MainZoneXml.xml?ZoneName={Uri.EscapeDataString(zoneName)}", cancellationToken);
+        string xml = await GetStringFromReceiverAsync($"goform/formMainZone_MainZoneXml.xml?ZoneName={Uri.EscapeDataString(zoneName)}", cancellationToken);
         List<CommandOption> result = new();
 
         foreach (Match listMatch in ListBlockRegex.Matches(xml))
@@ -124,7 +323,7 @@ public sealed class MarantzReceiverClient : IDisposable
 
     public async Task<IReadOnlyList<CommandOption>> GetNetworkPresetOptionsAsync(CancellationToken cancellationToken = default)
     {
-        string xml = await _httpClient.GetStringAsync("goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
+        string xml = await GetStringFromReceiverAsync("goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
         List<CommandOption> result = new();
 
         foreach (Match match in NetCommandRegex.Matches(xml))
@@ -156,7 +355,7 @@ public sealed class MarantzReceiverClient : IDisposable
 
     public async Task<NetAudioMenu> GetNetAudioMenuAsync(CancellationToken cancellationToken = default)
     {
-        string xml = await _httpClient.GetStringAsync(
+        string xml = await GetStringFromReceiverAsync(
             "goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
 
         Dictionary<string, string> map = ParseValueMap(xml);
@@ -187,10 +386,7 @@ public sealed class MarantzReceiverClient : IDisposable
         Dictionary<string, string> payload = BuildCommandPayload(command);
         payload["ZoneName"] = "MAIN ZONE";
         payload["Login"] = "self";
-
-        using var content = new FormUrlEncodedContent(payload);
-        using HttpResponseMessage response = await _httpClient.PostAsync("NetAudio/index.put.asp", content, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await PostToReceiverAsync("NetAudio/index.put.asp", payload, cancellationToken);
     }
 
     private static Dictionary<string, string> BuildCommandPayload(params string[] commands)
@@ -263,5 +459,6 @@ public sealed class MarantzReceiverClient : IDisposable
     public void Dispose()
     {
         _httpClient.Dispose();
+        _resolveLock.Dispose();
     }
 }

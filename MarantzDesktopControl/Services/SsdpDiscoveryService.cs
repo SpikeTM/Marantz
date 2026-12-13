@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -25,7 +26,18 @@ public sealed class SsdpDiscoveryService
         @"^\s*(?<ip>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s+(?<mac>[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5})\s+\w+",
         RegexOptions.Multiline | RegexOptions.Compiled);
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        ConnectTimeout = TimeSpan.FromSeconds(2),
+        SslOptions = new SslClientAuthenticationOptions
+        {
+            RemoteCertificateValidationCallback = static (_, _, _, _) => true
+        }
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(2)
+    };
 
     public async Task<IReadOnlyList<DiscoveredReceiver>> DiscoverMarantzReceiversAsync(
         TimeSpan timeout,
@@ -350,8 +362,63 @@ public sealed class SsdpDiscoveryService
             return null;
         }
 
-        // Try the Marantz/Denon HTTP control endpoint first — fastest and most reliable.
-        string zoneStatusUrl = $"http://{ipAddress}/goform/formMainZone_MainZoneXml.xml";
+        // Try Marantz/Denon HTTP/HTTPS control endpoints in parallel:
+        // - Port 8080 (HTTP): 2016+ HEOS-era models (NR1510, NR1710, SR5012+, Cinema)
+        // - Port 80   (HTTP): Pre-2016 models (SR5010, etc.)
+        // - Port 10443 (HTTPS): Newer models with self-signed TLS
+        string[] zoneStatusUrls =
+        [
+            $"http://{ipAddress}:8080/goform/formMainZone_MainZoneXml.xml",
+            $"http://{ipAddress}/goform/formMainZone_MainZoneXml.xml",
+            $"https://{ipAddress}:10443/goform/formMainZone_MainZoneXml.xml"
+        ];
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var probeTasks = zoneStatusUrls
+            .Select(url => TryProbeGoformUrlAsync(ipAddress, url, probeCts.Token))
+            .ToList();
+
+        while (probeTasks.Count > 0)
+        {
+            Task<DiscoveredReceiver?> completed = await Task.WhenAny(probeTasks);
+            probeTasks.Remove(completed);
+
+            DiscoveredReceiver? found = await completed;
+            if (found is not null)
+            {
+                probeCts.Cancel();
+                return found;
+            }
+        }
+
+        // Fallback: try common UPnP description endpoints.
+        string[] descriptionUrls =
+        [
+            $"http://{ipAddress}:60006/upnp/desc/aios_device/aios_device.xml",
+            $"http://{ipAddress}/description.xml",
+            $"http://{ipAddress}:8080/description.xml"
+        ];
+
+        foreach (string location in descriptionUrls)
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                return null;
+            }
+
+            DiscoveredReceiver? fromDescription = await TryResolveReceiverFromLocationAsync(location, cancellationToken);
+            if (fromDescription is not null)
+            {
+                return fromDescription;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<DiscoveredReceiver?> TryProbeGoformUrlAsync(
+        string ipAddress, string zoneStatusUrl, CancellationToken cancellationToken)
+    {
         try
         {
             string body = await Http.GetStringAsync(zoneStatusUrl, cancellationToken);
@@ -382,29 +449,7 @@ public sealed class SsdpDiscoveryService
         }
         catch
         {
-            // Not a Marantz/Denon receiver at this IP, fall through to UPnP check.
-        }
-
-        // Fallback: try common UPnP description endpoints.
-        string[] descriptionUrls =
-        [
-            $"http://{ipAddress}:60006/upnp/desc/aios_device/aios_device.xml",
-            $"http://{ipAddress}/description.xml",
-            $"http://{ipAddress}:8080/description.xml"
-        ];
-
-        foreach (string location in descriptionUrls)
-        {
-            if (DateTime.UtcNow >= deadline)
-            {
-                return null;
-            }
-
-            DiscoveredReceiver? fromDescription = await TryResolveReceiverFromLocationAsync(location, cancellationToken);
-            if (fromDescription is not null)
-            {
-                return fromDescription;
-            }
+            // Not reachable or not a Marantz/Denon receiver on this URL.
         }
 
         return null;

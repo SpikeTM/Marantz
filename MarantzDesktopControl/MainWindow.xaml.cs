@@ -1,4 +1,4 @@
-﻿using System.Net.Http;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -60,6 +60,8 @@ public partial class MainWindow : Window
             => "Receiver did not respond (timed out). Verify the IP address is correct.",
         HttpRequestException httpEx when httpEx.InnerException is System.Net.Sockets.SocketException
             => $"Cannot reach receiver — {httpEx.InnerException.Message}",
+        HttpRequestException httpEx when httpEx.InnerException is System.Security.Authentication.AuthenticationException authEx
+            => $"SSL/TLS connection failed — {authEx.Message}. Try specifying http://<ip>:8080.",
         HttpRequestException httpEx
             => $"HTTP error — {httpEx.Message}",
         _ => ex.Message
@@ -197,6 +199,7 @@ public partial class MainWindow : Window
     {
         try
         {
+            _client?.Dispose();
             _client = new MarantzReceiverClient(ReceiverIpTextBox.Text.Trim());
             LastStatusText.Text = "Connected. Loading status...";
             await RefreshStatusAsync();
@@ -282,6 +285,7 @@ public partial class MainWindow : Window
 
         try
         {
+            _client?.Dispose();
             _client = new MarantzReceiverClient(receiver.IpAddress);
             _consecutiveRefreshFailures = 0;
             await RefreshStatusAsync();
@@ -330,8 +334,34 @@ public partial class MainWindow : Window
         try
         {
             MainZoneStatus main = await _client.GetZoneStatusAsync(MainZoneNameTextBox.Text.Trim());
-            MainZoneStatus zone2 = await _client.GetZoneStatusAsync(Zone2NameTextBox.Text.Trim());
-            NetAudioStatus net = await _client.GetNetAudioStatusAsync();
+
+            MainZoneStatus zone2;
+            try
+            {
+                zone2 = await _client.GetZoneStatusAsync(Zone2NameTextBox.Text.Trim());
+            }
+            catch
+            {
+                zone2 = new MainZoneStatus
+                {
+                    ZoneName = Zone2NameTextBox.Text.Trim(),
+                    ZonePower = "N/A",
+                    InputSource = "--",
+                    Volume = "--",
+                    MuteState = "--"
+                };
+            }
+
+            NetAudioStatus net;
+            try
+            {
+                net = await _client.GetNetAudioStatusAsync();
+            }
+            catch
+            {
+                net = new NetAudioStatus { NowPlaying = string.Empty };
+            }
+
             RenderStatus(main, zone2, net);
             _consecutiveRefreshFailures = 0;
 
@@ -714,11 +744,19 @@ public partial class MainWindow : Window
             SyncInputKnobToStatus(InputText.Text);
             UpdateKnobVisuals(animate: true);
 
-            IReadOnlyList<CommandOption> presets = await _client.GetNetworkPresetOptionsAsync();
-            DiscoveredPresetComboBox.ItemsSource = presets;
-            if (presets.Count > 0)
+            try
             {
-                DiscoveredPresetComboBox.SelectedIndex = 0;
+                IReadOnlyList<CommandOption> presets = await _client.GetNetworkPresetOptionsAsync();
+                DiscoveredPresetComboBox.ItemsSource = presets;
+                if (presets.Count > 0)
+                {
+                    DiscoveredPresetComboBox.SelectedIndex = 0;
+                }
+            }
+            catch
+            {
+                // Newer HEOS-based receivers do not expose legacy formNetAudio_StatusXml.xml.
+                DiscoveredPresetComboBox.ItemsSource = Array.Empty<CommandOption>();
             }
 
             LastStatusText.Text = "Discovery complete.";
@@ -1101,6 +1139,7 @@ public partial class MainWindow : Window
 
     private async Task ConnectAndSyncAsync()
     {
+        _client?.Dispose();
         _client = new MarantzReceiverClient(ReceiverIpTextBox.Text.Trim());
         await RefreshStatusAsync(showSuccessMessage: false);
         await DiscoverOptionsAsync();
