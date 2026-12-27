@@ -8,7 +8,8 @@ description: Project architecture, Marantz/Denon receiver protocol compatibility
 ## Overview
 
 - **App:** Windows WPF desktop controller (`MarantzDesktopControl`, .NET 8 WPF) packaged for Microsoft Store via `MarantzDesktopControl.Package` (`.wapproj` / MSIX) and standalone Inno Setup (`build-installer.ps1`).
-- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`).
+- **Store Display Name:** `Desktop Remote for Marantz AVR` (unofficial third-party controller; updated per Policy 10.1.1.1).
+- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, current release `2.0.0.0`).
 - **Solution:** `Marantz.slnx`.
 
 ## Marantz / Denon Receiver Protocol Compatibility
@@ -26,6 +27,18 @@ Always preserve compatibility across **both** receiver generations:
 3. **Single-Zone & HEOS Resilience:**
    - Models like the NR1510 (5.2ch) do not have Zone 2, and HEOS receivers often do not expose legacy `goform/formNetAudio_StatusXml.xml`.
    - In `MainWindow.xaml.cs`, **Zone 2** and **NetAudio** polling/discovery calls must remain wrapped in independent `try/catch` blocks so Main Zone status and controls never fail when optional endpoints return 403/404.
+4. **Streaming, NetAudio & UPnP Rules:**
+   - **Pre-2016 NetAudio (`NetAudio/index.put.asp`):** Must send **literal `/`** (NOT `%2F`), use `PooledConnectionLifetime = TimeSpan.Zero` to avoid stale keep-alive sockets, select services via `formiPhoneAppDirect.xml?SIPANDORA` + `PutZone_InputFunction/PANDORA`, batch cursor moves + `osThreadSleep/50` + `CurEnter` in one POST, and use direct transport commands `NS9A`–`NS9E`.
+   - **2016+ HEOS CLI (`HeosClient`, TCP port `1255`):** Powers native TuneIn, Pandora, HEOS Favorites, transport, and `image_url` album art on HEOS models.
+   - **Free Internet Radio (`RadioBrowserUpnpService`):** On pre-2016 models (where vTuner is retired), streams HTTP MP3/AAC stations from Radio Browser via UPnP `AVTransport` SOAP (`DLNA.ORG_PN=MP3;DLNA.ORG_OP=01;DLNA.ORG_CI=0`) and persists saved Favorites in `%LocalAppData%\MarantzDesktopControl\radio-favorites.json`.
+   - **Album Art:** Uses receiver `NetAudio/art.asp-jpg` (Pandora) or HEOS `image_url`, falling back to iTunes Search 600×600 artwork (skipping `art.asp-jpg` for DLNA `Media Server` and ignoring generic source names like `AirPlay`).
+   - **Dynamic Input Discovery:** Reads `<InputFuncList>`, `<RenameSource>`, and `<SourceDelete>` from `formMainZone_MainZoneXmlStatus.xml` so each user sees their receiver's exact enabled/renamed inputs.
+
+## UI & Safety Architecture (v2.0.0.0)
+
+- **Cinema 30 Flagship Faceplate:** 3-panel top faceplate with sculpted diamond-textured side wings (Power & Mute), vertical warm-champagne ambient edge glow, `152×152` circular OLED porthole, and `164×164` Input & Volume knobs with illuminated gold LED perimeter arcs.
+- **Speaker-Safe Knobs:** Volume knob uses debounced direct `PutMasterVolumeSet/<dB>` (1 dB/step, `+6.0 dB` upward gesture cap, `0.0 dB` hard max) instead of queued relative steps; clears WPF animation clocks (`BeginAnimation(..., null)`) during live drag/scroll.
+- **Startup Sync:** Defer `_pollTimer.Start()` until after `LoadProfilesAsync()` finishes and use `_refreshGeneration` + `force: true` on explicit Connect/Refresh so background polls never drop initial status rendering.
 
 ## Microsoft Store MSIX Publishing Workflow
 
@@ -36,11 +49,12 @@ Always preserve compatibility across **both** receiver generations:
   ```powershell
   & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl\MarantzDesktopControl.csproj /p:Configuration=Release /p:Platform=x86 /v:minimal
   ```
-- **Build Store `.msixupload` bundle** (after bumping `Version` in `MarantzDesktopControl.Package\Package.appxmanifest`):
+- **Build Store `.msixupload` bundle** (after bumping `Version` in both `MarantzDesktopControl.Package\Package.appxmanifest` and `MarantzDesktopControl\MarantzDesktopControl.csproj`; ensure `Package.StoreAssociation.xml` includes `<ReservedName>Desktop Remote for Marantz AVR</ReservedName>` to avoid `APPX1607`):
   ```powershell
   & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl.Package\MarantzDesktopControl.Package.wapproj /p:Configuration=Release /p:Platform=x86 /p:AppxBundle=Always /p:AppxBundlePlatforms=x86 /p:UapAppxPackageBuildMode=StoreUpload /v:minimal
   ```
 - Output bundle lands in `MarantzDesktopControl.Package\AppPackages\MarantzDesktopControl.Package_<version>_x86_bundle.msixupload`.
+- **Launching WPF GUI from agent shell:** Use `Start-Process -FilePath "...\MarantzDesktopControl.exe" -Wait` with `IsDaemon: true` so the shell exit does not terminate the desktop window.
 
 ### Visual Studio GUI Fallback
 
