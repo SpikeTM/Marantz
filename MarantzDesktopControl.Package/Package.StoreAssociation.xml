@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <StoreAssociation xmlns="http://schemas.microsoft.com/appx/2010/storeassociation">
   <Publisher>CN=FD11E5EC-7348-4648-9F30-271FEEA4094B</Publisher>
   <PublisherDisplayName>SpikeTM</PublisherDisplayName>
@@ -363,6 +363,7 @@
   <ProductReservedInfo>
     <MainPackageIdentityName>SpikeTM.MarantzDesktopControl</MainPackageIdentityName>
     <ReservedNames>
+      <ReservedName>Desktop Remote for Marantz AVR</ReservedName>
       <ReservedName>Marantz Desktop Control</ReservedName>
     </ReservedNames>
   </ProductReservedInfo>

@@ -17,4 +17,6 @@ public sealed class DiscoveredReceiver
             return $"{name}{model} - {IpAddress}";
         }
     }
+
+    public override string ToString() => DisplayName;
 }

@@ -29,11 +29,26 @@ Always preserve compatibility across **both** receiver generations:
 
 ## Microsoft Store MSIX Publishing Workflow
 
+### Headless CLI Build & Store Bundle (Preferred — no VS GUI needed)
+
+- **MSBuild path:** `C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe`
+- **Build WPF app (Release x86):**
+  ```powershell
+  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl\MarantzDesktopControl.csproj /p:Configuration=Release /p:Platform=x86 /v:minimal
+  ```
+- **Build Store `.msixupload` bundle** (after bumping `Version` in `MarantzDesktopControl.Package\Package.appxmanifest`):
+  ```powershell
+  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl.Package\MarantzDesktopControl.Package.wapproj /p:Configuration=Release /p:Platform=x86 /p:AppxBundle=Always /p:AppxBundlePlatforms=x86 /p:UapAppxPackageBuildMode=StoreUpload /v:minimal
+  ```
+- Output bundle lands in `MarantzDesktopControl.Package\AppPackages\MarantzDesktopControl.Package_<version>_x86_bundle.msixupload`.
+
+### Visual Studio GUI Fallback
+
 1. In Visual Studio **Solution Explorer**, right-click **`MarantzDesktopControl.Package`** (NOT `MarantzDesktopControl`) → **Publish** → **Create App Packages…** → **Microsoft Store**.
-2. Set **Generate app bundle** to **Always** (produces `MarantzDesktopControl.Package_<version>_x86_bundle.msixupload` under `MarantzDesktopControl.Package\AppPackages\`). Avoid non-bundle `.msixupload` files, which conflict with bundle uploads in Partner Center.
-3. Let **Automatically increment** bump the version in `Package.appxmanifest` (v1.0.23.0 submitted in Submission 3 on 2026-12-13).
-4. In **Partner Center** → **Application overview** → **Product release** → **Start update** → **Packages**:
+2. Set **Generate app bundle** to **Always** (avoid non-bundle `.msixupload` files, which conflict with bundle uploads in Partner Center).
+3. In **Partner Center** → **Application overview** → **Product release** → **Start update** → **Packages**:
    - Upload the new `..._bundle.msixupload`, wait for validation, remove older package versions if desired, **Save**, and click **Submit for certification**.
+   - Store product display name is **`Desktop Remote for Marantz AVR`** (updated in Submission 3 on 2026-12-27 per Policy 10.1.1.1).
 
 ## Workspace Conventions & CLI Build Verification
 

@@ -8,8 +8,12 @@ namespace MarantzDesktopControl.Services;
 
 public sealed class MarantzReceiverClient : IDisposable
 {
-    private static readonly Regex ValueRegex = new("<(?<key>[A-Za-z0-9_]+)><value>(?<value>.*?)</value></\\k<key>>", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex ValueRegex = new("<(?<key>[A-Za-z0-9_]+)>\\s*<value>(?<value>.*?)</value>\\s*</\\k<key>>", RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex NetLineRegex = new("<szLine>\\s*(?<block>.*?)\\s*</szLine>", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex ChFlagRegex = new("<chFlag>\\s*(?<block>.*?)\\s*</chFlag>", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex InputFuncListRegex = new("<InputFuncList>\\s*(?<block>.*?)\\s*</InputFuncList>", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex RenameSourceRegex = new("<RenameSource>\\s*(?<block>.*?)\\s*</RenameSource>", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex SourceDeleteRegex = new("<SourceDelete>\\s*(?<block>.*?)\\s*</SourceDelete>", RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex LineValueRegex = new("<value>(?<value>.*?)</value>", RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex IndexedValueRegex = new("<value\\s+index='(?<index>[^']+)'(?:\\s+table='(?<table>[^']*)')?.*?>(?<value>.*?)</value>", RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex ListBlockRegex = new("<(?<name>[A-Za-z0-9_]+Lists)>\\s*(?<block>.*?)\\s*</\\k<name>>", RegexOptions.Singleline | RegexOptions.Compiled);
@@ -35,6 +39,7 @@ public sealed class MarantzReceiverClient : IDisposable
         {
             AllowAutoRedirect = true,
             ConnectTimeout = TimeSpan.FromSeconds(4),
+            PooledConnectionLifetime = TimeSpan.Zero,
             SslOptions = new SslClientAuthenticationOptions
             {
                 // Newer Marantz/Denon receivers (2016+ HEOS models such as NR1510)
@@ -223,7 +228,11 @@ public sealed class MarantzReceiverClient : IDisposable
     private async Task PostToReceiverAsync(string relativePath, Dictionary<string, string> payload, CancellationToken cancellationToken)
     {
         Uri baseUri = await ResolveBaseUriAsync(cancellationToken);
-        using var content = new FormUrlEncodedContent(payload);
+        // Marantz/Denon goform/index.put.asp expects literal '/' inside cmd values (e.g. PutZone_InputFunction/PANDORA),
+        // NOT '%2F' produced by FormUrlEncodedContent.
+        string formBody = string.Join("&", payload.Select(kv =>
+            $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value).Replace("%2F", "/", StringComparison.OrdinalIgnoreCase)}"));
+        using var content = new StringContent(formBody, System.Text.Encoding.UTF8, "application/x-www-form-urlencoded");
         using HttpResponseMessage response = await _httpClient.PostAsync(new Uri(baseUri, relativePath), content, cancellationToken);
         response.EnsureSuccessStatusCode();
     }
@@ -251,19 +260,104 @@ public sealed class MarantzReceiverClient : IDisposable
             ZonePower = GetValue(map, "ZonePower", "UNKNOWN"),
             InputSource = GetValue(map, "InputFuncSelect", "UNKNOWN"),
             Volume = GetValue(map, "MasterVolume", "--"),
-            MuteState = GetValue(map, "Mute", "UNKNOWN")
+            MuteState = GetValue(map, "Mute", "UNKNOWN"),
+            SurroundMode = GetValue(map, "selectSurround", string.Empty)
         };
     }
 
     public async Task<NetAudioStatus> GetNetAudioStatusAsync(CancellationToken cancellationToken = default)
     {
         string xml = await GetStringFromReceiverAsync("goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
-        string nowPlaying = ExtractNowPlaying(xml);
+        Dictionary<string, string> map = ParseValueMap(xml);
+        string station = GetValue(map, "NetPlayingTitle", string.Empty);
+        bool hasArt = string.Equals(GetValue(map, "Art", "0"), "2", StringComparison.OrdinalIgnoreCase);
+
+        // When the receiver is on the "Now Playing" screen, szLine[1..2] hold Track and Artist.
+        string track = string.Empty;
+        string artist = string.Empty;
+        Match lineBlock = NetLineRegex.Match(xml);
+        if (lineBlock.Success)
+        {
+            List<string> lines = LineValueRegex.Matches(lineBlock.Groups["block"].Value)
+                .Select(m => DecodeXmlText(m.Groups["value"].Value))
+                .ToList();
+
+            if (lines.Count > 2 && string.Equals(lines[0], "Now Playing", StringComparison.OrdinalIgnoreCase))
+            {
+                track = lines[1];
+                artist = lines[2];
+            }
+        }
+
+        string trackArtist = string.Join(" - ", new[] { track, artist }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        string nowPlaying = !string.IsNullOrWhiteSpace(station) && !string.IsNullOrWhiteSpace(trackArtist)
+            ? $"{station} | {trackArtist}"
+            : !string.IsNullOrWhiteSpace(station)
+                ? station
+                : ExtractNowPlaying(xml);
 
         return new NetAudioStatus
         {
-            NowPlaying = nowPlaying
+            NowPlaying = nowPlaying,
+            Track = track,
+            Artist = artist,
+            Station = station,
+            HasAlbumArt = hasArt
         };
+    }
+
+    public async Task<byte[]?> GetAlbumArtBytesAsync(string? externalUrl = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            Uri targetUri;
+            if (!string.IsNullOrWhiteSpace(externalUrl) && Uri.TryCreate(externalUrl, UriKind.Absolute, out Uri? absUri))
+            {
+                targetUri = absUri;
+            }
+            else
+            {
+                Uri baseUri = await ResolveBaseUriAsync(cancellationToken);
+                long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                targetUri = new Uri(baseUri, $"NetAudio/art.asp-jpg?{ts}");
+            }
+
+            using HttpResponseMessage response = await _httpClient.GetAsync(targetUri, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+            return bytes.Length > 100 ? bytes : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task SendDirectCommandAsync(string directCommand, CancellationToken cancellationToken = default)
+    {
+        await GetStringFromReceiverAsync($"goform/formiPhoneAppDirect.xml?{Uri.EscapeDataString(directCommand)}", cancellationToken);
+    }
+
+    public async Task SelectNetServiceAsync(string serviceCode, CancellationToken cancellationToken = default)
+    {
+        // First send the direct AVR command (works reliably across pre-2016 and 2016+ models via HTTP GET).
+        try
+        {
+            await GetStringFromReceiverAsync($"goform/formiPhoneAppDirect.xml?SI{Uri.EscapeDataString(serviceCode)}", cancellationToken);
+        }
+        catch
+        {
+            // Fall through to NetAudio/index.put.asp below.
+        }
+
+        // Also post to NetAudio/index.put.asp (mirrors the receiver's own Web UI).
+        Dictionary<string, string> payload = BuildCommandPayload($"PutZone_InputFunction/{serviceCode}");
+        payload["ZoneName"] = "MAIN ZONE";
+        await PostToReceiverAsync("NetAudio/index.put.asp", payload, cancellationToken);
     }
 
     public async Task SendMainZoneCommandAsync(string command, CancellationToken cancellationToken = default)
@@ -284,8 +378,77 @@ public sealed class MarantzReceiverClient : IDisposable
 
     public async Task<IReadOnlyList<CommandOption>> GetDiscoveredSourcesAsync(string zoneName, CancellationToken cancellationToken = default)
     {
-        string xml = await GetStringFromReceiverAsync($"goform/formMainZone_MainZoneXml.xml?ZoneName={Uri.EscapeDataString(zoneName)}", cancellationToken);
         List<CommandOption> result = new();
+
+        // Primary source list: formMainZone_MainZoneXmlStatus.xml has <InputFuncList> + <RenameSource> + <SourceDelete>.
+        try
+        {
+            string statusXml = await GetStringFromReceiverAsync(
+                $"goform/formMainZone_MainZoneXmlStatus.xml?ZoneName={Uri.EscapeDataString(zoneName)}",
+                cancellationToken);
+
+            Match funcMatch = InputFuncListRegex.Match(statusXml);
+            if (funcMatch.Success)
+            {
+                List<string> rawCodes = LineValueRegex.Matches(funcMatch.Groups["block"].Value)
+                    .Select(m => WebUtility.HtmlDecode(m.Groups["value"].Value).Trim())
+                    .ToList();
+
+                List<string> renames = [];
+                Match renameMatch = RenameSourceRegex.Match(statusXml);
+                if (renameMatch.Success)
+                {
+                    // RenameSource nests <value><value>Name</value></value>.
+                    renames = Regex.Matches(renameMatch.Groups["block"].Value, "<value>\\s*(?:<value>)?(?<v>[^<]*)(?:</value>)?\\s*</value>", RegexOptions.Singleline)
+                        .Select(m => WebUtility.HtmlDecode(m.Groups["v"].Value).Trim())
+                        .ToList();
+                }
+
+                List<string> deletes = [];
+                Match delMatch = SourceDeleteRegex.Match(statusXml);
+                if (delMatch.Success)
+                {
+                    deletes = LineValueRegex.Matches(delMatch.Groups["block"].Value)
+                        .Select(m => m.Groups["value"].Value.Trim())
+                        .ToList();
+                }
+
+                for (int i = 0; i < rawCodes.Count; i++)
+                {
+                    if (i < deletes.Count && string.Equals(deletes[i], "DEL", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string rawCode = rawCodes[i];
+                    if (string.IsNullOrWhiteSpace(rawCode))
+                    {
+                        continue;
+                    }
+
+                    string cmdCode = MapInputFuncToCommandCode(rawCode);
+                    string label = i < renames.Count && !string.IsNullOrWhiteSpace(renames[i])
+                        ? renames[i]
+                        : rawCode;
+
+                    if (result.All(x => !string.Equals(x.Code, cmdCode, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        result.Add(new CommandOption { Code = cmdCode, Label = label });
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to formMainZone_MainZoneXml.xml below.
+        }
+
+        if (result.Count > 0)
+        {
+            return result;
+        }
+
+        string xml = await GetStringFromReceiverAsync($"goform/formMainZone_MainZoneXml.xml?ZoneName={Uri.EscapeDataString(zoneName)}", cancellationToken);
 
         foreach (Match listMatch in ListBlockRegex.Matches(xml))
         {
@@ -321,6 +484,19 @@ public sealed class MarantzReceiverClient : IDisposable
         return result;
     }
 
+    private static string MapInputFuncToCommandCode(string rawName) => rawName.Trim().ToUpperInvariant() switch
+    {
+        "CBL/SAT" => "SAT/CBL",
+        "BLU-RAY" => "BD",
+        "MEDIA PLAYER" => "MPLAY",
+        "IPOD/USB" => "USB/IPOD",
+        "NETWORK" => "NET",
+        "ONLINE MUSIC" => "NET",
+        "TV AUDIO" => "TV",
+        "BLUETOOTH" => "BT",
+        _ => rawName.Trim().ToUpperInvariant()
+    };
+
     public async Task<IReadOnlyList<CommandOption>> GetNetworkPresetOptionsAsync(CancellationToken cancellationToken = default)
     {
         string xml = await GetStringFromReceiverAsync("goform/formNetAudio_StatusXml.xml?ZoneName=MAIN%20ZONE&Login=self", cancellationToken);
@@ -336,10 +512,11 @@ public sealed class MarantzReceiverClient : IDisposable
 
             string label = code switch
             {
-                "IRADIO" => "Internet Radio",
+                "IRADIO" => "TuneIn / Internet Radio",
                 "SERVER" => "Media Server",
                 "FAVORITES" => "Favorites",
                 "PANDORA" => "Pandora",
+                "SPOTIFY" => "Spotify",
                 "SIRIUSXM" => "SiriusXM",
                 _ => code
             };
@@ -360,30 +537,85 @@ public sealed class MarantzReceiverClient : IDisposable
 
         Dictionary<string, string> map = ParseValueMap(xml);
 
-        List<string> menuLines = [];
+        List<string> rawLines = [];
         Match lineBlock = NetLineRegex.Match(xml);
         if (lineBlock.Success)
         {
-            menuLines = LineValueRegex.Matches(lineBlock.Groups["block"].Value)
-                .Select(m => WebUtility.HtmlDecode(m.Groups["value"].Value).Trim())
-                .Where(v => !string.IsNullOrWhiteSpace(v))
+            rawLines = LineValueRegex.Matches(lineBlock.Groups["block"].Value)
+                .Select(m => DecodeXmlText(m.Groups["value"].Value))
                 .ToList();
         }
+
+        List<int> flags = [];
+        Match flagBlock = ChFlagRegex.Match(xml);
+        if (flagBlock.Success)
+        {
+            flags = LineValueRegex.Matches(flagBlock.Groups["block"].Value)
+                .Select(m => int.TryParse(m.Groups["value"].Value.Trim(), out int f) ? f : 0)
+                .ToList();
+        }
+
+        string title = rawLines.Count > 0 ? rawLines[0] : string.Empty;
+        string footer = string.Empty;
+        List<string> menuLines = [];
+        int cursorLine = 0;
+
+        if (flags.Count == rawLines.Count && flags.Count > 1)
+        {
+            // Line 0 is the menu header; lines with chFlag != 0 (1=playable, 2=folder, 8=cursor) are selectable items,
+            // and (chFlag & 8) != 0 marks the active cursor line.
+            for (int i = 1; i < rawLines.Count; i++)
+            {
+                string text = rawLines[i];
+                int flag = flags[i];
+
+                if (flag != 0 && !string.IsNullOrWhiteSpace(text))
+                {
+                    menuLines.Add(text);
+                    if ((flag & 8) != 0)
+                    {
+                        cursorLine = menuLines.Count;
+                    }
+                }
+                else if (flag == 0 && !string.IsNullOrWhiteSpace(text))
+                {
+                    footer = text;
+                }
+            }
+        }
+        else
+        {
+            menuLines = rawLines.Where(v => !string.IsNullOrWhiteSpace(v)).ToList();
+            cursorLine = int.TryParse(GetValue(map, "CurLine", "0"), out int cl) ? cl : 0;
+        }
+
+        bool isTopMenu = string.Equals(GetValue(map, "NetworkNewTop", "0"), "1", StringComparison.OrdinalIgnoreCase);
+        int listLayer = map.TryGetValue("ListLayer", out string? rawLayer) && int.TryParse(rawLayer, out int parsedLayer)
+            ? parsedLayer
+            : (isTopMenu ? 0 : (menuLines.Count > 0 ? 1 : 0));
 
         return new NetAudioMenu
         {
             NetFunction = GetValue(map, "NetFuncSelect", string.Empty),
+            Title = title,
+            Footer = footer,
+            NowPlayingTitle = GetValue(map, "NetPlayingTitle", string.Empty),
             PlaybackStatus = GetValue(map, "NetAudioStatus", string.Empty),
             MenuLines = menuLines,
-            CursorLine = int.TryParse(GetValue(map, "CurLine", "0"), out int cl) ? cl : 0,
-            TotalLines = int.TryParse(GetValue(map, "TotalLine", "0"), out int tl) ? tl : 0,
-            ListLayer = int.TryParse(GetValue(map, "ListLayer", "0"), out int ll) ? ll : 0
+            CursorLine = cursorLine,
+            TotalLines = map.TryGetValue("TotalLine", out string? rawTotal) && int.TryParse(rawTotal, out int parsedTotal) ? parsedTotal : menuLines.Count,
+            ListLayer = listLayer
         };
     }
 
     public async Task SendNetAudioCommandAsync(string command, CancellationToken cancellationToken = default)
     {
-        Dictionary<string, string> payload = BuildCommandPayload(command);
+        await SendNetAudioCommandsAsync([command], cancellationToken);
+    }
+
+    public async Task SendNetAudioCommandsAsync(IEnumerable<string> commands, CancellationToken cancellationToken = default)
+    {
+        Dictionary<string, string> payload = BuildCommandPayload(commands.ToArray());
         payload["ZoneName"] = "MAIN ZONE";
         payload["Login"] = "self";
         await PostToReceiverAsync("NetAudio/index.put.asp", payload, cancellationToken);
@@ -413,6 +645,23 @@ public sealed class MarantzReceiverClient : IDisposable
         return payload;
     }
 
+    private static string DecodeXmlText(string raw)
+    {
+        if (string.IsNullOrEmpty(raw))
+        {
+            return string.Empty;
+        }
+
+        // Marantz XML often double-encodes apostrophes as "&amp;apos;".
+        string decoded = WebUtility.HtmlDecode(raw);
+        if (decoded.Contains('&'))
+        {
+            decoded = WebUtility.HtmlDecode(decoded);
+        }
+
+        return decoded.Trim();
+    }
+
     private static string ExtractNowPlaying(string xml)
     {
         Match lineBlock = NetLineRegex.Match(xml);
@@ -423,7 +672,7 @@ public sealed class MarantzReceiverClient : IDisposable
 
         string block = lineBlock.Groups["block"].Value;
         List<string> values = LineValueRegex.Matches(block)
-            .Select(m => WebUtility.HtmlDecode(m.Groups["value"].Value).Trim())
+            .Select(m => DecodeXmlText(m.Groups["value"].Value))
             .Where(v => !string.IsNullOrWhiteSpace(v))
             .ToList();
 
@@ -442,7 +691,7 @@ public sealed class MarantzReceiverClient : IDisposable
         foreach (Match match in ValueRegex.Matches(xml))
         {
             string key = match.Groups["key"].Value;
-            string value = WebUtility.HtmlDecode(match.Groups["value"].Value).Trim();
+            string value = DecodeXmlText(match.Groups["value"].Value);
             map[key] = value;
         }
 
