@@ -1,0 +1,29 @@
+# Visual Studio & IDE caches
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.assets.cache
+
+# .NET / MSBuild output
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+
+# MSIX / Store Packaging artifacts
+AppPackages/
+BundleArtifacts/
+*.appx
+*.appxbundle
+*.appxupload
+*.msix
+*.msixbundle
+*.msixupload
+*.appxsym
+
+# Local private tax & financial spreadsheets
+Tax/
