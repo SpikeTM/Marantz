@@ -9,7 +9,7 @@ description: Project architecture, Marantz/Denon receiver protocol compatibility
 
 - **App:** Windows WPF desktop controller (`MarantzDesktopControl`, .NET 8 WPF) packaged for Microsoft Store via `MarantzDesktopControl.Package` (`.wapproj` / MSIX) and standalone Inno Setup (`build-installer.ps1`).
 - **Store Display Name:** `Desktop Remote for Marantz AVR` (unofficial third-party controller; updated per Policy 10.1.1.1).
-- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, current release `2.0.0.0`).
+- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, live `1.0.23.0` / Submission 4 `2.0.0.0` in certification as of 2026-12-27; stays under Individual Partner Center account).
 - **Solution:** `Marantz.slnx`.
 
 ## Marantz / Denon Receiver Protocol Compatibility
@@ -67,6 +67,7 @@ Always preserve compatibility across **both** receiver generations:
 ## Workspace Conventions & CLI Build Verification
 
 - **"project ki" / "ki" shorthand:** When the user asks to read or update the project "ki", read or update this file (`.agents/rules/marantz-project.md`) rather than looking for a KiCad project.
+- **Local `Tax/` folder:** `Tax/` holds personal Schedule C / tax spreadsheets and is excluded via `.git/info/exclude` — never stage or commit files from `Tax/` to GitHub.
 - **Tracked `obj/` directory:** `MarantzDesktopControl/obj/` is tracked in git. After any CLI `dotnet restore`/`dotnet build`, clean up temporary output folders and restore tracked `obj/` files (`git checkout -- MarantzDesktopControl/obj`) before reporting completion.
 - **Offline CLI compile check (when NuGet online restore fails with `NU1301`):**
   ```powershell
