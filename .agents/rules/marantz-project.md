@@ -9,7 +9,7 @@ description: Project architecture, Marantz/Denon receiver protocol compatibility
 
 - **App:** Windows WPF desktop controller (`MarantzDesktopControl`, .NET 8 WPF) packaged for Microsoft Store via `MarantzDesktopControl.Package` (`.wapproj` / MSIX) and standalone Inno Setup (`build-installer.ps1`).
 - **Store Display Name:** `Desktop Remote for Marantz AVR` (unofficial third-party controller; updated per Policy 10.1.1.1).
-- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.0.0 passed certification 2026-12-27; stays under Individual Partner Center account / Schedule C).
+- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.0.0 live in Store 2026-12-27, Submission 5 hero screenshot update in certification; stays under Individual Partner Center account / Schedule C).
 - **Solution:** `Marantz.slnx`.
 
 ## Marantz / Denon Receiver Protocol Compatibility
@@ -67,8 +67,7 @@ Always preserve compatibility across **both** receiver generations:
 ## Workspace Conventions & CLI Build Verification
 
 - **"project ki" / "ki" shorthand:** When the user asks to read or update the project "ki", read or update this file (`.agents/rules/marantz-project.md`) rather than looking for a KiCad project.
-- **Local `Tax/` folder:** `Tax/` holds personal Schedule C / tax spreadsheets and is excluded via `.git/info/exclude` — never stage or commit files from `Tax/` to GitHub.
-- **Tracked `obj/` directory:** `MarantzDesktopControl/obj/` is tracked in git. After any CLI `dotnet restore`/`dotnet build`, clean up temporary output folders and restore tracked `obj/` files (`git checkout -- MarantzDesktopControl/obj`) before reporting completion.
+- **Local `Tax/` & build artifacts:** `.gitignore` ignores `.vs/`, `bin/`, `obj/`, `AppPackages/`, `BundleArtifacts/`, `*.cache`, and `Tax/` — never stage or commit personal tax spreadsheets or build outputs to GitHub.
 - **Offline CLI compile check (when NuGet online restore fails with `NU1301`):**
   ```powershell
   dotnet msbuild .\MarantzDesktopControl\MarantzDesktopControl.csproj /t:Restore /p:TargetFramework=net11.0-windows10.0.17763.0 /p:RuntimeIdentifiers= /p:WindowsSdkPackageVersion=10.0.17763.57 /p:RestoreSources="$env:USERPROFILE\.nuget\packages"
