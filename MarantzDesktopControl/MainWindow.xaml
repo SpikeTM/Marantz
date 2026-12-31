@@ -495,16 +495,32 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Trial banner (hidden when fully licensed) -->
-            <Border x:Name="TrialBanner" Grid.Row="0" CornerRadius="10" Padding="10,6" Margin="0,0,0,8"
-                    Background="#2E2510" BorderBrush="#A58D62" BorderThickness="1" Visibility="Collapsed">
-                <DockPanel>
-                    <Button x:Name="BuyButton" DockPanel.Dock="Right" Content="Buy Full Version" Click="BuyButton_Click"
-                            Background="#A58D62" Foreground="#111214" FontWeight="SemiBold" Padding="14,5" Margin="12,0,0,0" />
-                    <TextBlock x:Name="TrialBannerText" VerticalAlignment="Center" Foreground="#E6D6B3"
-                               FontSize="13" Text="You are using a free trial." />
-                </DockPanel>
-            </Border>
+            <!-- Trial & Review banners (collapsed unless applicable) -->
+            <StackPanel Grid.Row="0">
+                <Border x:Name="TrialBanner" CornerRadius="10" Padding="10,6" Margin="0,0,0,8"
+                        Background="#2E2510" BorderBrush="#A58D62" BorderThickness="1" Visibility="Collapsed">
+                    <DockPanel>
+                        <Button x:Name="BuyButton" DockPanel.Dock="Right" Content="Buy Full Version" Click="BuyButton_Click"
+                                Background="#A58D62" Foreground="#111214" FontWeight="SemiBold" Padding="14,5" Margin="12,0,0,0" />
+                        <TextBlock x:Name="TrialBannerText" VerticalAlignment="Center" Foreground="#E6D6B3"
+                                   FontSize="13" Text="You are using a free trial." />
+                    </DockPanel>
+                </Border>
+
+                <Border x:Name="ReviewPromptBanner" CornerRadius="10" Padding="10,5" Margin="0,0,0,8"
+                        Background="#1F1C16" BorderBrush="#8A744D" BorderThickness="1" Visibility="Collapsed">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="RateNowButton" Content="★ Rate Now" Click="RateAppButton_Click"
+                                    Background="#C4A66E" Foreground="#111214" BorderBrush="#E6D2A8" FontWeight="SemiBold" Padding="12,4" Margin="8,0,4,0" />
+                            <Button Content="Later" Click="ReviewLaterButton_Click" Padding="10,4" Margin="2,0" />
+                            <Button Content="✕" ToolTip="Don't ask again" Click="ReviewDismissButton_Click" Padding="8,4" Margin="2,0,0,0" />
+                        </StackPanel>
+                        <TextBlock VerticalAlignment="Center" Foreground="#E6D6B3" FontSize="12.5"
+                                   Text="★ Enjoying Desktop Remote for Marantz AVR? A quick rating in the Microsoft Store helps a lot!" />
+                    </DockPanel>
+                </Border>
+            </StackPanel>
 
             <!-- Receiver Faceplate (Cinema 30 inspired 3-panel architecture) -->
             <Border Grid.Row="1" CornerRadius="20" Background="#141619" BorderBrush="#363A40" BorderThickness="1.2" ClipToBounds="True">
@@ -755,8 +771,11 @@
                     <Border Grid.Row="0" Background="#1A1D21" CornerRadius="10" BorderBrush="#2D3138" BorderThickness="1" Padding="7,5" Margin="0,0,0,8">
                         <StackPanel>
                             <DockPanel LastChildFill="True">
-                                <!-- Flush-right Live Sync controls -->
+                                <!-- Flush-right Live Sync & Rate controls -->
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="RateAppButton" Content="★" Foreground="#D4B982"
+                                            ToolTip="Rate Desktop Remote for Marantz AVR in the Microsoft Store"
+                                            Click="RateAppButton_Click" Padding="9,5" />
                                     <Button x:Name="RefreshButton" Content="↻" ToolTip="Refresh receiver status now" Click="RefreshButton_Click" Padding="9,5" />
                                     <ToggleButton x:Name="AutoRefreshToggle" Content="Auto" IsChecked="True" Margin="3" Padding="10,5"
                                                   ToolTip="Toggle automatic status polling every 2 seconds"

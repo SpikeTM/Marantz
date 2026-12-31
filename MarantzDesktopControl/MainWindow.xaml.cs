@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly SsdpDiscoveryService _ssdpDiscoveryService;
     private readonly RadioBrowserUpnpService _radioBrowserService = new();
     private readonly RadioFavoritesStore _radioFavoritesStore = new();
+    private readonly ReviewPromptService _reviewPromptService = new();
     private readonly List<ReceiverProfile> _profiles;
     private readonly List<CommandOption> _defaultInputOptions =
     [
@@ -233,6 +234,39 @@ public partial class MainWindow : Window
         {
             BuyButton.IsEnabled = true;
         }
+    }
+
+    private async void RateAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        RateAppButton.IsEnabled = false;
+        RateNowButton.IsEnabled = false;
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            bool opened = await _reviewPromptService.RequestReviewAsync(hwnd);
+            ReviewPromptBanner.Visibility = Visibility.Collapsed;
+            if (opened)
+            {
+                LastStatusText.Text = "Thank you for rating Desktop Remote for Marantz AVR!";
+            }
+        }
+        finally
+        {
+            RateAppButton.IsEnabled = true;
+            RateNowButton.IsEnabled = true;
+        }
+    }
+
+    private void ReviewLaterButton_Click(object sender, RoutedEventArgs e)
+    {
+        _reviewPromptService.Snooze();
+        ReviewPromptBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void ReviewDismissButton_Click(object sender, RoutedEventArgs e)
+    {
+        _reviewPromptService.DismissForever();
+        ReviewPromptBanner.Visibility = Visibility.Collapsed;
     }
 
     private void InitializeClients(string receiverIp)
@@ -544,6 +578,12 @@ public partial class MainWindow : Window
 
             RenderStatus(main, zone2, net);
             _consecutiveRefreshFailures = 0;
+
+            if (_reviewPromptService.RecordHealthySessionAndShouldPrompt()
+                && TrialBanner.Visibility != Visibility.Visible)
+            {
+                ReviewPromptBanner.Visibility = Visibility.Visible;
+            }
 
             if (showSuccessMessage)
             {
