@@ -9,7 +9,7 @@ description: Project architecture, Marantz/Denon receiver protocol compatibility
 
 - **App:** Windows WPF desktop controller (`MarantzDesktopControl`, .NET 8 WPF) packaged for Microsoft Store via `MarantzDesktopControl.Package` (`.wapproj` / MSIX) and standalone Inno Setup (`build-installer.ps1`).
 - **Store Display Name:** `Desktop Remote for Marantz AVR` (unofficial third-party controller; updated per Policy 10.1.1.1).
-- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.0.0 + Submission 5 hero screenshot live in Store; Submission 6 `v2.0.1.0` with in-app Store rating button & post-5-sessions review banner in certification as of 2026-12-31; stays under Individual Partner Center account / Schedule C).
+- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.1.0 certified & publishing 2026-12-31 with Cinema 30 hero screenshot, in-app Store rating button & post-5-sessions review banner; stays under Individual Partner Center account / Schedule C).
 - **Solution:** `Marantz.slnx`.
 
 ## Marantz / Denon Receiver Protocol Compatibility
@@ -64,6 +64,10 @@ Always preserve compatibility across **both** receiver generations:
 3. In **Partner Center** → **Application overview** → **Product release** → **Start update** → **Packages**:
    - Upload the new `..._bundle.msixupload`, wait for validation, remove older package versions if desired, **Save**, and click **Submit for certification**.
    - Store product display name is **`Desktop Remote for Marantz AVR`** (updated in Submission 3 on 2026-12-27 per Policy 10.1.1.1).
+
+## Planned for Next Release (v2.1.0.0)
+
+- **In-App Microsoft Store Update Notification:** Check `StoreContext.GetAppAndOptionalStorePackageUpdatesAsync()` on startup (initialized via `WinRT.Interop.InitializeWithWindow.Initialize`) and display a subtle champagne-gold **"Update available — Install now"** banner (using `RequestDownloadAndInstallStorePackageUpdatesAsync` with `ms-windows-store://pdp/?ProductId=9PN49R9X5FM5` fallback) for users who disabled automatic Store updates.
 
 ## Workspace Conventions & CLI Build Verification
 
