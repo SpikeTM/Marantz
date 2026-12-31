@@ -9,7 +9,7 @@ description: Project architecture, Marantz/Denon receiver protocol compatibility
 
 - **App:** Windows WPF desktop controller (`MarantzDesktopControl`, .NET 8 WPF) packaged for Microsoft Store via `MarantzDesktopControl.Package` (`.wapproj` / MSIX) and standalone Inno Setup (`build-installer.ps1`).
 - **Store Display Name:** `Desktop Remote for Marantz AVR` (unofficial third-party controller; updated per Policy 10.1.1.1).
-- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.0.0 live in Store 2026-12-27, Submission 5 hero screenshot update in certification; stays under Individual Partner Center account / Schedule C).
+- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.0.0 + Submission 5 hero screenshot live in Store; Submission 6 `v2.0.1.0` with in-app Store rating button & post-5-sessions review banner in certification as of 2026-12-31; stays under Individual Partner Center account / Schedule C).
 - **Solution:** `Marantz.slnx`.
 
 ## Marantz / Denon Receiver Protocol Compatibility
@@ -49,9 +49,10 @@ Always preserve compatibility across **both** receiver generations:
   ```powershell
   & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl\MarantzDesktopControl.csproj /p:Configuration=Release /p:Platform=x86 /v:minimal
   ```
-- **Build Store `.msixupload` bundle** (after bumping `Version` in both `MarantzDesktopControl.Package\Package.appxmanifest` and `MarantzDesktopControl\MarantzDesktopControl.csproj`; ensure `Package.StoreAssociation.xml` includes `<ReservedName>Desktop Remote for Marantz AVR</ReservedName>` to avoid `APPX1607`):
+- **Build Store `.msixupload` bundle** (after bumping `Version` in both `MarantzDesktopControl.Package\Package.appxmanifest` and `MarantzDesktopControl\MarantzDesktopControl.csproj`; ensure `Package.StoreAssociation.xml` includes `<ReservedName>Desktop Remote for Marantz AVR</ReservedName>` to avoid `APPX1607`). **Always clean `MarantzDesktopControl.Package\bin`, `obj`, and `BundleArtifacts` and pass `/restore`** so stale inner `.msix` files from earlier builds never get swept into the bundle and trigger a Partner Center duplicate package full name error:
   ```powershell
-  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl.Package\MarantzDesktopControl.Package.wapproj /p:Configuration=Release /p:Platform=x86 /p:AppxBundle=Always /p:AppxBundlePlatforms=x86 /p:UapAppxPackageBuildMode=StoreUpload /v:minimal
+  Remove-Item -Recurse -Force .\MarantzDesktopControl.Package\bin, .\MarantzDesktopControl.Package\obj, .\MarantzDesktopControl.Package\BundleArtifacts -ErrorAction SilentlyContinue
+  & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" .\MarantzDesktopControl.Package\MarantzDesktopControl.Package.wapproj /restore /p:Configuration=Release /p:Platform=x86 /p:AppxBundle=Always /p:AppxBundlePlatforms=x86 /p:UapAppxPackageBuildMode=StoreUpload /v:minimal
   ```
 - Output bundle lands in `MarantzDesktopControl.Package\AppPackages\MarantzDesktopControl.Package_<version>_x86_bundle.msixupload`.
 - **Launching WPF GUI from agent shell:** Use `Start-Process -FilePath "...\MarantzDesktopControl.exe" -Wait` with `IsDaemon: true` so the shell exit does not terminate the desktop window.
