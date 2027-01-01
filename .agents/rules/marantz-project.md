@@ -9,7 +9,7 @@ description: Project architecture, Marantz/Denon receiver protocol compatibility
 
 - **App:** Windows WPF desktop controller (`MarantzDesktopControl`, .NET 8 WPF) packaged for Microsoft Store via `MarantzDesktopControl.Package` (`.wapproj` / MSIX) and standalone Inno Setup (`build-installer.ps1`).
 - **Store Display Name:** `Desktop Remote for Marantz AVR` (unofficial third-party controller; updated per Policy 10.1.1.1).
-- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.1.0 certified & publishing 2026-12-31 with Cinema 30 hero screenshot, in-app Store rating button & post-5-sessions review banner; stays under Individual Partner Center account / Schedule C).
+- **Store Identity:** `SpikeTM.MarantzDesktopControl` (Store Product ID `9PN49R9X5FM5`, v2.0.1.0 live in Store 2026-12-31 with Cinema 30 hero screenshot, in-app Store rating button & post-5-sessions review banner; stays under Individual Partner Center account / Schedule C with finalized 2026 tax workbook in local gitignored `Tax/`).
 - **Solution:** `Marantz.slnx`.
 
 ## Marantz / Denon Receiver Protocol Compatibility
